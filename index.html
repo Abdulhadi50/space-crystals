@@ -3701,6 +3701,7 @@ async function fetchUserData() {
     document.getElementById('refLinkText').innerText = `https://t.me/starnovagamebot/starnova?startapp=ref_${user.id}`;
     document.getElementById('refIdText').innerText = user.id;
     markUserDataLoaded();
+    reconcilePendingWithdrawal().catch(() => {}); // resync any persisted pending withdrawal op
   } catch (e) { console.error('fetchUserData failed:', e); }
 }
 
@@ -4588,8 +4589,56 @@ function renderWithdrawHistory() {
     } else showAllBtn.classList.remove('visible');
   }
 }
+/* ---- Pending withdrawal: stable operation id, persisted per-user across reload ----
+   One operation = one immutable payload + one doc id, keyed by authenticated uid so
+   an account switch on the same device can never load, clear or replay another
+   account's pending operation. Retries reuse the SAME id + SAME payload; Firestore
+   rules make a same-id re-create after a landed commit a denied update, so a retried
+   batch fails atomically and can never double-debit. */
+function wdPendingKey() { return 'pendingWithdrawalOp_' + (user && user.id ? user.id : 'anon'); }
+function wdSavePending(op) { try { localStorage.setItem(wdPendingKey(), JSON.stringify(op)); } catch (e) {} }
+function wdLoadPending() { try { const s = localStorage.getItem(wdPendingKey()); return s ? JSON.parse(s) : null; } catch (e) { return null; } }
+function wdClearPending() { try { localStorage.removeItem(wdPendingKey()); } catch (e) {} }
+// Server-confirmed reconcile - NEVER cache. true = committed, false = confirmed
+// absent, null = unknown (offline / transport error / payload mismatch). Uses the
+// own-user history query (userId-scoped), so another account's request can never
+// match; a doc whose fields differ from the persisted payload is NOT treated as
+// committed - it stays unknown and locked.
+async function wdReconcileServer(op) {
+  try {
+    const qs = await db.collection('withdrawals').where('userId', '==', user.id).get({ source: 'server' });
+    const d = qs.docs.find(x => x.id === op.id);
+    if (!d) return false;
+    const w = d.data();
+    return (w.method === op.method && w.amount === op.amount && w.account === op.account) ? true : null;
+  } catch (e) { return null; }
+}
+function wdBuildBatch(op) {
+  const wdRef = db.collection('withdrawals').doc(op.id);
+  const batch = db.batch();
+  batch.set(wdRef, {
+    userId: user.id, userName: user.name, method: op.method, amount: op.amount,
+    account: op.account, status: 'pending', createdAt: op.createdAt
+  });
+  batch.update(db.collection('users').doc(user.id), {
+    stars: firebase.firestore.FieldValue.increment(-op.amount),
+    pendingWithdrawalId: op.id
+  });
+  return batch;
+}
+async function reconcilePendingWithdrawal() {
+  if (!db || !user.id) return;
+  const op = wdLoadPending();
+  if (!op) return;
+  const state = await wdReconcileServer(op);
+  if (state === true) { wdClearPending(); loadWithdrawalHistory(); }
+  else if (state === false) wdClearPending(); // confirmed never committed; server balance untouched, UI resyncs from load
+  // null: keep the flag - submissions stay locked until a successful reconcile
+}
+
 async function processWithdraw(method) {
   if (isWithdrawing) return;
+  if (wdLoadPending()) { showToast('A previous withdrawal is still being confirmed - reload to check its status.'); return; }
   let id, amount, payoutStr;
   if (method === 'binance') {
     id = document.getElementById('wdBinanceId').value;
@@ -4617,17 +4666,45 @@ async function processWithdraw(method) {
   const btn = event.target;
   btn.disabled = true;
   btn.innerText = 'Sending...';
+  let stayLocked = false;
   try {
     user.stars -= amount;
     updateBalances();
-    const newWithdraw = {
+    if (db) {
+      // Stable operation: id + immutable payload, persisted BEFORE any attempt.
+      const op = { id: db.collection('withdrawals').doc().id, method, amount, account: id, createdAt: Date.now() };
+      wdSavePending(op);
+      let committed = false, unknown = false;
+      for (let attempt = 0; attempt < 3 && !committed && !unknown; attempt++) {
+        try {
+          await wdBuildBatch(op).commit();
+          committed = true;
+        } catch (err) {
+          if (err && err.code === 'permission-denied') {
+            if (attempt === 0) { wdClearPending(); throw err; } // definitive rules rejection: nothing committed
+            const st = await wdReconcileServer(op); // later attempt: likely a prior attempt landed (same id => update denied)
+            if (st === true) { committed = true; break; }
+            if (st === null) { unknown = true; break; }
+            wdClearPending(); throw err; // confirmed absent: genuine rejection
+          }
+          // Unknown transport outcome: reconcile with a server read before anything else.
+          const state = await wdReconcileServer(op);
+          if (state === true) committed = true;      // the attempt actually landed
+          else if (state === null) unknown = true;   // cannot confirm: stay pending, no retry, no restore
+          // state === false: confirmed absent - safe to retry the SAME id + payload
+        }
+      }
+      if (unknown) {
+        stayLocked = true;
+        showToast('Connection issue - status unknown. Reload to check before trying again.');
+        return;
+      }
+      if (!committed) { wdClearPending(); throw new Error('not_committed'); } // every attempt confirmed absent
+      wdClearPending();
+    } else withdrawalHistory.unshift({
       userId: user.id, userName: user.name, method, amount,
       account: id, status: 'pending', createdAt: Date.now()
-    };
-    if (db) {
-      await db.collection('withdrawals').add(newWithdraw);
-      await syncUserData({ stars: firebase.firestore.FieldValue.increment(-amount) });
-    } else withdrawalHistory.unshift(newWithdraw);
+    });
     document.getElementById('successWdStars').innerText = formatNum(amount);
     document.getElementById('successWdPayout').innerText = payoutStr;
     openModal('modalWithdrawSuccess');
@@ -4645,9 +4722,13 @@ async function processWithdraw(method) {
     user.stars += amount;
     updateBalances();
   } finally {
-    isWithdrawing = false;
-    btn.disabled = false;
-    btn.innerText = 'Submit Request';
+    if (stayLocked) {
+      btn.innerText = 'Reload to check status'; // isWithdrawing stays true: locked until reload reconciles
+    } else {
+      isWithdrawing = false;
+      btn.disabled = false;
+      btn.innerText = 'Submit Request';
+    }
   }
 }
 
