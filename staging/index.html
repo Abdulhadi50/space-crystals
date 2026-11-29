@@ -1386,16 +1386,6 @@ input:checked + .slider:before { transform: translateX(22px); }
   transition: opacity 0.25s; direction: ltr; line-height: 1;
 }
 .crash-countdown-display.active { opacity: 1; }
-/* Bettors card: sits below the game area, above the bet controls (user spec 2026-11-28). */
-.crash-bettors-card { display: none; background: var(--card-bg, rgba(23,24,29,0.85)); border: 1px solid rgba(255,255,255,0.06); border-radius: 16px; padding: 8px 12px; margin-bottom: 10px; }
-.crash-bettors-card.has-bettors { display: block; }
-.crash-bettors-title { font-size: 11px; font-weight: 700; color: var(--text-secondary, #9aa); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
-.crash-bettor { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
-.crash-bettor + .crash-bettor { border-top: 1px solid rgba(255,255,255,0.05); }
-.crash-bettor img { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; flex-shrink: 0; }
-.crash-bettor .b-avatar-fallback { width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: rgba(255,255,255,0.08); color: var(--text-secondary, #9aa); font-size: 14px; }
-.crash-bettor .b-name { flex: 1; font-size: 13px; font-weight: 700; color: var(--text-primary, #fff); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.crash-bettor .b-bet { font-size: 13px; font-weight: 800; color: #FFD166; }
 .crash-rocket, .crash-waiting-icon, .crash-explosion {
   position: absolute; transition: opacity 0.25s ease; opacity: 0;
   pointer-events: none; z-index: 2; display: block;
@@ -2678,7 +2668,6 @@ input:checked + .slider { background: rgba(45,212,168,0.55);  }
         <div class="crash-countdown-display" id="crash-countdown-display">6s</div>
       </div>
       <div class="crash-bottom-panel">
-        <div class="crash-bettors-card" id="crash-bettors"></div>
         <div class="crash-bet-controls">
           <div class="crash-history-strip" id="crash-history-strip"></div>
           <div class="crash-toggle-row">
@@ -2854,7 +2843,7 @@ input:checked + .slider { background: rgba(45,212,168,0.55);  }
 /* ============ TON CONNECT CONSTANTS ============ */
 const TON_MANIFEST_URL = 'https://abdulhadi50.github.io/sybet/tonconnect-manifest.json';
 const APP_WALLET_ADDRESS = 'UQD6aGy2f718h3kGsEAXNDwSS6-4dOgmfCOCoSZbpdHWVIur';
-const TWA_RETURN_URL = 'https://t.me/starnova_staging_test_bot/starnova';
+const TWA_RETURN_URL = 'https://t.me/starnovagamebot/starnova';
 const TON_TO_STARS_RATE = 100; // 1 TON = 100 Stars
 
 let tonConnectUI = null;
@@ -3207,57 +3196,32 @@ const FIREBASE_CONFIG = {
 };
 
 const API_BASE = 'https://starnova-api-staging.starlimitedcom.workers.dev';
-let __session = null;
-function newOpId(tag) { return Date.now() + '_' + Math.random().toString(36).slice(2, 10) + (tag || ''); }
-async function api(path, body, _retried) {
-  const resp = await fetch(API_BASE + path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(__session ? { Authorization: 'Bearer ' + __session } : {}) },
-    body: JSON.stringify(body || {})
-  });
-  if (resp.status === 401 && !_retried) {
-    // Worker sessions expire after 12h; refresh once via Telegram initData and retry.
-    __session = null;
-    await serverAuth();
-    if (__session) return api(path, body, true);
-  }
-  const data = await resp.json().catch(() => ({ ok: false, error: 'bad_response' }));
-  if (!resp.ok || !data.ok) { const e = new Error(data.error || ('http_' + resp.status)); e.code = data.error; e.body = data; throw e; }
-  return data;
-}
-// Server auth: validated initData -> custom token (Firestore rules) + Worker session (game APIs).
-let __authSentAt = 0;
+
+// Verified Telegram login: waits for Telegram initData, verifies it with the
+// backend, then signs the player into Firebase with their own Telegram id
+// before the account loads. On any failure the app continues as before.
 async function serverAuth() {
-  if (!tg) { console.error('[staging-diag] serverAuth: no Telegram WebApp object'); return; }
-  const initLenAtEntry = (tg.initData || '').length;
-  // Some Telegram clients populate initData asynchronously after the page script runs.
-  // Wait briefly instead of silently skipping auth (diagnosed via staging e2e).
+  if (!tg) return;
   for (let i = 0; i < 32 && !tg.initData; i++) await new Promise(r => setTimeout(r, 250));
-  console.log('[staging-diag] serverAuth initData length: entry=' + initLenAtEntry + ' afterWait=' + (tg.initData || '').length);
-  if (!tg.initData) { console.error('[staging-diag] serverAuth: initData still empty, aborting'); return; }
+  if (!tg.initData) { console.warn('[auth] Telegram initData unavailable; continuing without verified login'); return; }
   if (tg.initDataUnsafe && tg.initDataUnsafe.user) {
     user.id = String(tg.initDataUnsafe.user.id);
     user.name = tg.initDataUnsafe.user.first_name || 'Player';
     user.photo = tg.initDataUnsafe.user.photo_url || '';
     user.username = tg.initDataUnsafe.user.username || '';
   }
-  __authSentAt = Date.now();
-  const resp = await fetch(API_BASE + '/api/auth/telegram', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ initData: tg.initData })
-  });
-  console.log('[staging-diag] serverAuth auth http=' + resp.status);
-  const data = await resp.json().catch(() => null);
-  if (data && data.ok) {
-    __session = data.session;
-    if (data.serverTime) { const before = __authSentAt; serverOffset = data.serverTime - Math.round((before + Date.now()) / 2); }
-    try {
-      if (firebase.auth) await firebase.auth().signInWithCustomToken(data.customToken);
-      console.log('[staging-diag] firebase sign-in uid=' + (firebase.auth().currentUser && firebase.auth().currentUser.uid));
-    } catch (e) { console.error('[staging-diag] custom token sign-in failed: ' + (e && e.message)); }
-  } else {
-    console.error('[staging-diag] serverAuth not ok: ' + (data && data.error));
-  }
+  try {
+    const resp = await fetch(API_BASE + '/api/auth/telegram', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData: tg.initData })
+    });
+    const data = await resp.json().catch(() => null);
+    if (data && data.ok && data.customToken && firebase.auth) {
+      await firebase.auth().signInWithCustomToken(data.customToken);
+    } else {
+      console.warn('[auth] verified login unavailable; continuing without it');
+    }
+  } catch (e) { console.warn('[auth] login error; continuing without verified login'); }
 }
 
 const WINNING_TABLE = [
@@ -3299,7 +3263,10 @@ function applyVipGate() {
   if (!gate || !rows) return;
   if (typeof user === 'undefined') return;
   // note
-  if (!user.vipUnlocked && (user.stars || 0) > 0) user.vipUnlocked = true; // derived display flag
+  if (!user.vipUnlocked && (user.stars || 0) > 0) {
+    user.vipUnlocked = true;
+    if (db && user.id) syncUserData({ vipUnlocked: true });
+  }
   const ok = user.vipUnlocked === true;
   gate.style.display = ok ? 'none' : '';
   rows.style.display = ok ? '' : 'none';
@@ -3354,16 +3321,42 @@ function updateVipLevels() {
     ? (next.threshold - t).toLocaleString('en-US') + ' \u2B50 left to <b style="color:' + next.color + '">' + next.name + '</b>'
     : 'MAX LEVEL REACHED';
 }
-// VIP tier rewards are granted SERVER-side inside every balance mutation (see /api/game/*).
-// The client only reflects state: game responses carry vipGranted, and fetchUserData syncs claimedLevels.
-function toastVipGranted(vipGranted) {
-  if (!Array.isArray(vipGranted)) return;
-  for (const g of vipGranted) showToast('Congrats! You reached level ' + g.name + ' and won ' + VIP_LEVEL_REWARD + ' tickets');
+async function grantVipRewards() {
+  if (typeof user === 'undefined' || !user.id || !db) return;
+  const t = user.starsWon || 0;
+  user.claimedLevels = user.claimedLevels || [];
+  const pending = VIP_TIERS.filter(tier => t >= tier.threshold && !user.claimedLevels.includes(tier.name));
+  if (!pending.length) return;
+  const userRef = db.collection('users').doc(user.id);
+  for (const tier of pending) {
+    try {
+      const granted = await db.runTransaction(async (tx) => {
+        const doc = await tx.get(userRef);
+        const claimed = (doc.exists && doc.data().claimedLevels) || [];
+        if (claimed.includes(tier.name)) return false;
+        tx.update(userRef, {
+          redEnergy: firebase.firestore.FieldValue.increment(VIP_LEVEL_REWARD),
+          claimedLevels: firebase.firestore.FieldValue.arrayUnion(tier.name)
+        });
+        return true;
+      });
+      if (!user.claimedLevels.includes(tier.name)) user.claimedLevels.push(tier.name);
+      if (granted) {
+        user.redEnergy = (user.redEnergy || 0) + VIP_LEVEL_REWARD;
+        updateBalances();
+        showToast('Congrats! You reached level ' + tier.name + ' and won ' + VIP_LEVEL_REWARD + ' tickets');
+      }
+    } catch (e) {
+      // leave unclaimed: retried on next win or next data load, earned reward is never lost
+    }
+  }
 }
 function addStarsWon(amount) {
   if (!amount || amount <= 0) return;
-  user.starsWon = (user.starsWon || 0) + amount; // display only; server owns the durable value
+  user.starsWon = (user.starsWon || 0) + amount;
+  syncUserData({ starsWon: firebase.firestore.FieldValue.increment(amount) });
   updateVipLevels();
+  grantVipRewards();
 }
 document.addEventListener('DOMContentLoaded', updateVipLevels);
 
@@ -3467,8 +3460,17 @@ async function initCountryTgs() {
 }
 
 async function calibrateServerTime() {
-  // Offset is set by serverAuth() from the worker's serverTime; re-auth refreshes it.
-  if (!__session) await serverAuth().catch(() => {});
+  if (!db) return;
+  try {
+    const before = Date.now();
+    const ref = db.collection('_serverSync').doc('ping');
+    await ref.set({ t: firebase.firestore.FieldValue.serverTimestamp() });
+    const snap = await ref.get();
+    const after = Date.now();
+    const serverT = snap.data().t.toMillis();
+    const roundTrip = after - before;
+    serverOffset = serverT - (before + roundTrip / 2);
+  } catch (e) {}
 }
 function serverNow() { return Date.now() + serverOffset; }
 function getNextMidnight() { const n = new Date(serverNow()); n.setHours(24, 0, 0, 0); return n.getTime(); }
@@ -3542,7 +3544,7 @@ async function retryLoad() {
   }
   await fetchUserData();
   Promise.all([
-    loadTasks(), loadWithdrawalHistory(), calibrateServerTime(), loadDepositHistory()
+    loadTasks(), loadWithdrawalHistory(), calibrateServerTime(), loadCrashHistory(), loadDepositHistory()
   ]).then(async () => {
     await processReferralOnStartup().catch(() => {});
     updateManualRefCardVisibility();
@@ -3551,14 +3553,43 @@ async function retryLoad() {
 
 async function awardReferral(referrerId, source = 'url') {
   const currentUserId = user.id;
+  if (!db) return { ok: false, error: 'no_db' };
   if (!referrerId || referrerId === currentUserId) return { ok: false, error: 'self' };
-  try {
-    const res = await api('/api/game/referral', { opId: newOpId('r'), referrerId: String(referrerId), source });
-    return { ok: true, ...res };
-  } catch (e) {
-    return { ok: false, error: e.code || 'tx_failed' };
-  }
+  const userRef = db.collection('users').doc(currentUserId);
+  const referrerRef = db.collection('users').doc(referrerId);
+  const userDoc = await userRef.get();
+  if (userDoc.exists && userDoc.data().referredBy) return { ok: false, error: 'already_referred' };
+  const referrerDoc = await referrerRef.get();
+  if (!referrerDoc.exists) return { ok: false, error: 'referrer_not_found' };
+  let txError = null;
+  await db.runTransaction(async (transaction) => {
+    const freshUser = await transaction.get(userRef);
+    if (freshUser.exists && freshUser.data().referredBy) throw new Error('Already referred');
+    transaction.set(userRef, {
+      referredBy: referrerId,
+      referredAt: firebase.firestore.FieldValue.serverTimestamp(),
+      referredSource: source,
+      stars: firebase.firestore.FieldValue.increment(0.05)
+    }, { merge: true });
+    transaction.update(referrerRef, {
+      referralCount: firebase.firestore.FieldValue.increment(1),
+      stars: firebase.firestore.FieldValue.increment(0.5),
+      referralEarnings: firebase.firestore.FieldValue.increment(0.5)
+    });
+  }).catch((err) => {
+    // Whole transaction is atomic: a rejected write (e.g. Firestore rules) fails the
+    // ENTIRE referral - nothing is half-recorded and no balance is silently changed.
+    console.warn('awardReferral transaction failed:', err);
+    txError = err;
+  });
+  if (txError) return { ok: false, error: 'tx_failed' };
+  // 0.5-star referrer reward: credited in the SAME transaction as referralCount.
+  // Atomic + idempotent: the referredBy guard above enforces one reward per invitee.
+  // NOTE: Firestore security rules were not supplied/verified - activation is per the
+  // owner's explicit direction after the client-side credit risks were disclosed.
+  return { ok: true };
 }
+
 async function processReferralOnStartup() {
   if (!tg || !tg.initDataUnsafe || !db) return;
   const startParam = tg.initDataUnsafe.start_param;
@@ -3626,7 +3657,7 @@ async function initFirebase() {
   } catch (e) { return; }
   await fetchUserData();
   Promise.all([
-    loadTasks(), loadWithdrawalHistory(), calibrateServerTime(), loadDepositHistory()
+    loadTasks(), loadWithdrawalHistory(), calibrateServerTime(), loadCrashHistory(), loadDepositHistory()
   ]).then(async () => {
     await processReferralOnStartup().catch(() => {});
     updateManualRefCardVisibility();
@@ -3654,24 +3685,23 @@ async function fetchUserData() {
       user.claimedLevels = d.claimedLevels || [];
       user.vipUnlocked = d.vipUnlocked || false;
       updateVipLevels();
+      grantVipRewards();
       applyVipGate();
       // note
       await autoFixStoredWallet(d).catch(() => {});
     } else {
-      // The auth endpoint creates the doc server-side; this is a pre-lockdown fallback only.
-      try {
-        await ref.set({
-          telegramId: user.id, name: user.name, photoUrl: user.photo,
-          stars: 0, redEnergy: 0, referralCount: 0, referralEarnings: 0, gamesPlayed: 0, starsWon: 0, claimedLevels: [],
-          lastDailyClaim: 0, nextDailyClaim: 0, dailyStreak: 0,
-          completedTasks: [], referredBy: null, createdAt: Date.now()
-        });
-      } catch (e) { console.warn('client-side doc create denied (expected after rules lockdown):', e && e.code); }
+      await ref.set({
+        telegramId: user.id, name: user.name, photoUrl: user.photo,
+        stars: 0, redEnergy: 0, referralCount: 0, referralEarnings: 0, gamesPlayed: 0, starsWon: 0, claimedLevels: [],
+        lastDailyClaim: 0, nextDailyClaim: 0, dailyStreak: 0,
+        completedTasks: [], referredBy: null, createdAt: Date.now()
+      });
     }
     updateBalances(); initDailyLogin(); renderProfile();
-    document.getElementById('refLinkText').innerText = `https://t.me/starnova_staging_test_bot/starnova?startapp=ref_${user.id}`;
+    document.getElementById('refLinkText').innerText = `https://t.me/starnovagamebot/starnova?startapp=ref_${user.id}`;
     document.getElementById('refIdText').innerText = user.id;
     markUserDataLoaded();
+    reconcilePendingWithdrawal().catch(() => {}); // resync any persisted pending withdrawal op
   } catch (e) { console.error('fetchUserData failed:', e); }
 }
 
@@ -3681,9 +3711,10 @@ async function syncUserData(updates) {
 }
 
 function bumpGamesPlayed() {
-  user.gamesPlayed = (user.gamesPlayed || 0) + 1; // display only; server increments durably
+  user.gamesPlayed = (user.gamesPlayed || 0) + 1;
   const gEl = document.getElementById('profileGames');
   if (gEl) gEl.innerText = formatNum(user.gamesPlayed);
+  syncUserData({ gamesPlayed: firebase.firestore.FieldValue.increment(1) });
 }
 
 /* ============ SAFE STARS PAYMENT HANDLER (Idempotency) ============ */
@@ -3787,6 +3818,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && db) { TGS.replayAll(); calibrateServerTime().then(() => initDailyLogin()); }
 });
 
+window.addEventListener('pagehide', () => saveActiveRoundState());
 
 function exitGame() { go('home'); }
 
@@ -3811,7 +3843,6 @@ function go(viewName) {
   updateTelegramBackButton(viewName);
   const mainScroll = document.getElementById('mainScroll');
   mainScroll.classList.remove('crash-mode');
-  if (viewName !== 'crash') crashDisconnect();
   if (viewName === 'crash') {
     mainScroll.classList.add('crash-mode');
     startCrashGame();
@@ -3879,7 +3910,16 @@ function slotsUpdateBalance() {
   const el = document.getElementById('slotsResult');
   if (el && !slotsState.isSpinning) { el.innerText = 'Choose your bet'; el.className = 'slots-result'; }
 }
-
+function getSlotOutcome() {
+  const bet = slotsState.currentBet;
+  const config = SLOTS_CONFIG[bet];
+  const roll = Math.random() * 100;
+  if (roll < 65) return { type: 'lose' };
+  if (roll >= 95) return { type: 'win', id: 'p10', value: config.table['p10'] };
+  const keys = Object.keys(config.table).filter(k => k !== 'p10');
+  const randomKey = keys[Math.floor(Math.random() * keys.length)];
+  return { type: 'win', id: randomKey, value: config.table[randomKey] };
+}
 function showSlotsWinModal(prize) {
   const winIcon = document.getElementById('slots-win-icon');
   const winValue = document.getElementById('slots-win-value');
@@ -3896,26 +3936,41 @@ async function slotsSpin() {
   const spinBtn = document.getElementById('slotsSpinBtn');
   spinBtn.disabled = true;
   document.querySelectorAll('.slots-bet-btn').forEach(b => b.disabled = true);
-  bumpGamesPlayed();
-  let serverRes;
-  try {
-    serverRes = await api('/api/game/slots-spin', { opId: newOpId('s'), bet });
-  } catch (e) {
-    showToast(e.code === 'insufficient' ? 'Insufficient balance!' : 'An error occurred');
-    slotsState.isSpinning = false;
-    spinBtn.disabled = false;
-    document.querySelectorAll('.slots-bet-btn').forEach(b => b.disabled = false);
-    return;
-  }
-  user.stars = serverRes.stars; // authoritative post-spin balance (bet debited, win credited)
+  user.stars -= bet;
   updateBalances();
-  toastVipGranted(serverRes.vipGranted);
+  syncUserData({ stars: firebase.firestore.FieldValue.increment(-bet) });
+  bumpGamesPlayed();
   const resultEl = document.getElementById('slotsResult');
   resultEl.innerText = '...';
   resultEl.className = 'slots-result';
   document.querySelectorAll('.slots-reel-item').forEach(i => i.classList.remove('win'));
-  const outcome = serverRes.outcome;   // server-generated
-  const finalGrid = serverRes.grid;    // server-generated [reel][row]
+  const outcome = getSlotOutcome();
+  let finalGrid = [[],[],[]];
+  if (outcome.type === 'win') {
+    for (let r = 0; r < 3; r++) {
+      for (let row = 0; row < 3; row++) {
+        if (row === 1) finalGrid[r][row] = outcome.id;
+        else {
+          const rnd = WINNING_TABLE[Math.floor(Math.random() * WINNING_TABLE.length)];
+          finalGrid[r][row] = rnd.id;
+        }
+      }
+    }
+  } else {
+    let attempts = 0;
+    do {
+      for (let r = 0; r < 3; r++) for (let row = 0; row < 3; row++) {
+        const rnd = WINNING_TABLE[Math.floor(Math.random() * WINNING_TABLE.length)];
+        finalGrid[r][row] = rnd.id;
+      }
+      attempts++;
+    } while (slotsHasWinningLine(finalGrid) && attempts < 50);
+    if (slotsHasWinningLine(finalGrid)) {
+      let safeId = WINNING_TABLE[0].id;
+      if (finalGrid[1][1] === safeId) safeId = WINNING_TABLE[1].id;
+      finalGrid[0][1] = safeId;
+    }
+  }
   const itemEl = document.querySelector('.slots-reel-item');
   const ITEM_HEIGHT = itemEl ? itemEl.getBoundingClientRect().height : 80;
   const numRandomItems = 40;
@@ -3960,7 +4015,10 @@ async function slotsSpin() {
           const items = document.getElementById('reelTrack' + r).children;
           if (items[numRandomItems]) items[numRandomItems].classList.add('win');
         });
-        addStarsWon(Math.max(0, winAmount - bet)); // display only; balance already set from server
+        user.stars += winAmount;
+        updateBalances();
+        syncUserData({ stars: firebase.firestore.FieldValue.increment(winAmount) });
+        addStarsWon(Math.max(0, winAmount - bet));
         resultEl.innerText = '';
         const winningSym = SLOT_SYMBOLS[outcome.id];
         setTimeout(() => showSlotsWinModal({ img: winningSym.img, value: winAmount }), 500);
@@ -3976,7 +4034,15 @@ async function slotsSpin() {
     }
   }, durations[2] + 300);
 }
-
+function slotsHasWinningLine(grid) {
+  const m0 = grid[0][1], m1 = grid[1][1], m2 = grid[2][1];
+  if (m0 === m1 && m1 === m2) return true;
+  const t0 = grid[0][0], t1 = grid[1][0], t2 = grid[2][0];
+  if (t0 === t1 && t1 === t2) return true;
+  const b0 = grid[0][2], b1 = grid[1][2], b2 = grid[2][2];
+  if (b0 === b1 && b1 === b2) return true;
+  return false;
+}
 function slotsShowPrizes() {
   const container = document.getElementById('slots-prizes-grid');
   container.innerHTML = '';
@@ -4032,20 +4098,10 @@ async function coinFlip() {
   playBtn.disabled = true;
   document.querySelectorAll('.coin-bet-btn').forEach(b => b.disabled = true);
 
-  bumpGamesPlayed();
-  let serverRes;
-  try {
-    serverRes = await api('/api/game/coinflip', { opId: newOpId('c'), bet });
-  } catch (e) {
-    showToast(e.code === 'insufficient' ? 'Insufficient balance!' : 'An error occurred');
-    coinState.isFlipping = false;
-    playBtn.disabled = false;
-    document.querySelectorAll('.coin-bet-btn').forEach(b => b.disabled = false);
-    return;
-  }
-  user.stars = serverRes.stars;
+  user.stars -= bet;
   updateBalances();
-  toastVipGranted(serverRes.vipGranted);
+  syncUserData({ stars: firebase.firestore.FieldValue.increment(-bet) });
+  bumpGamesPlayed();
 
   const resultEl = document.getElementById('coinResult');
   resultEl.innerText = '...';
@@ -4068,10 +4124,16 @@ async function coinFlip() {
   coin1.classList.add('flipping');
   coin2.classList.add('flipping');
 
-  // Server decides: 35% match (win x2), 65% no match
-  const isMatch = serverRes.isMatch;
-  const side1 = serverRes.side1;
-  const side2 = serverRes.side2;
+  // Match rate 35% (win), 65% no match
+  const isMatch = Math.random() < 0.35;
+  let side1, side2;
+  if (isMatch) {
+    side1 = Math.random() < 0.5 ? 'heads' : 'tails';
+    side2 = side1;
+  } else {
+    side1 = Math.random() < 0.5 ? 'heads' : 'tails';
+    side2 = side1 === 'heads' ? 'tails' : 'heads';
+  }
 
   // Midway swap images for realism (after ~1.1s)
   setTimeout(() => {
@@ -4088,8 +4150,11 @@ async function coinFlip() {
       coin2.style.transform = 'rotateY(0deg)';
 
       if (isMatch) {
-        const winAmount = serverRes.win;
-        addStarsWon(Math.max(0, winAmount - bet)); // display only; balance already set from server
+        const winAmount = bet * 2;
+        user.stars += winAmount;
+        updateBalances();
+        syncUserData({ stars: firebase.firestore.FieldValue.increment(winAmount) });
+        addStarsWon(Math.max(0, winAmount - bet));
         resultEl.innerText = 'Match! You won ×2';
         resultEl.className = 'coin-result win';
 
@@ -4189,15 +4254,29 @@ async function claimDailyReward() {
   btn.style.background = 'rgba(0,0,0,0.06)';
   btn.style.color = 'var(--text-secondary)';
   try {
-    const res = await api('/api/game/daily-claim', { opId: newOpId('d'), tzOffsetMinutes: new Date().getTimezoneOffset() });
-    user.stars = res.stars;
-    user.nextDailyClaim = res.nextDailyClaim;
-    user.dailyStreak = res.dailyStreak;
+    const userRef = db.collection('users').doc(user.id);
+    await db.runTransaction(async (transaction) => {
+      const doc = await transaction.get(userRef);
+      if (!doc.exists) throw new Error("User not found");
+      const data = doc.data();
+      if (serverNow() < (data.nextDailyClaim || 0)) throw new Error("Too early");
+      const nextClaimTime = getNextMidnight();
+      const newStreak = (data.dailyStreak || 0) + 1;
+      transaction.update(userRef, {
+        stars: (data.stars || 0) + 0.05,
+        lastDailyClaim: firebase.firestore.FieldValue.serverTimestamp(),
+        nextDailyClaim: nextClaimTime,
+        dailyStreak: newStreak
+      });
+      user.stars = (data.stars || 0) + 0.05;
+      user.nextDailyClaim = nextClaimTime;
+      user.dailyStreak = newStreak;
+    });
     showToast('Reward claimed successfully!');
     updateBalances();
     initDailyLogin();
   } catch (e) {
-    if (e.code === 'too_early') showToast('Not time to claim yet');
+    if (e.message === "Too early") showToast('Not time to claim yet');
     else showToast('An error occurred while claiming');
     initDailyLogin();
   } finally { isClaimingDaily = false; }
@@ -4242,7 +4321,6 @@ function startTaskAction() {
   if (!currentTask) return;
   if (tg) tg.openLink(currentTask.link); else window.open(currentTask.link, '_blank');
   taskStartTime = Date.now();
-  api('/api/game/task-start', { opId: newOpId('ts'), taskId: currentTask.id }).catch(() => {});
   showToast('Please come back after 5 seconds to verify');
 }
 async function checkTaskAction() {
@@ -4254,21 +4332,22 @@ async function checkTaskAction() {
   btn.disabled = true;
   btn.innerText = 'Checking...';
   try {
-    const res = await api('/api/game/task-claim', { opId: newOpId('tc'), taskId: currentTask.id });
-    const isTicket = res.rewardType === 'ticket';
-    const amount = Number(res.amount);
+    const isTicket = currentTask.rewardType === 'ticket';
+    const amount = Number(currentTask.rewardAmount);
     user.completedTasks.push(currentTask.id);
-    if (isTicket) user.redEnergy = (user.redEnergy || 0) + amount;
-    else user.stars += amount;
+    const updates = { completedTasks: firebase.firestore.FieldValue.arrayUnion(currentTask.id) };
+    if (isTicket) {
+      user.redEnergy = (user.redEnergy || 0) + amount;
+      updates.redEnergy = firebase.firestore.FieldValue.increment(amount);
+    } else {
+      user.stars += amount;
+      updates.stars = firebase.firestore.FieldValue.increment(amount);
+    }
     updateBalances();
+    await syncUserData(updates);
     showToast(`Task completed! +${formatNum(amount)} ${isTicket ? 'tickets' : 'stars'}`);
     closeTaskSheet(); loadTasks();
-  } catch (e) {
-    if (e.code === 'too_early') showToast('5 seconds have not passed yet');
-    else if (e.code === 'not_started') showToast('You must press Start first');
-    else if (e.code === 'already_done') { showToast('You have already completed this task'); closeTaskSheet(); }
-    else showToast('An error occurred');
-  }
+  } catch (e) { showToast('An error occurred'); }
   finally { btn.disabled = false; btn.innerText = 'Check task'; }
 }
 
@@ -4510,8 +4589,56 @@ function renderWithdrawHistory() {
     } else showAllBtn.classList.remove('visible');
   }
 }
+/* ---- Pending withdrawal: stable operation id, persisted per-user across reload ----
+   One operation = one immutable payload + one doc id, keyed by authenticated uid so
+   an account switch on the same device can never load, clear or replay another
+   account's pending operation. Retries reuse the SAME id + SAME payload; Firestore
+   rules make a same-id re-create after a landed commit a denied update, so a retried
+   batch fails atomically and can never double-debit. */
+function wdPendingKey() { return 'pendingWithdrawalOp_' + (user && user.id ? user.id : 'anon'); }
+function wdSavePending(op) { try { localStorage.setItem(wdPendingKey(), JSON.stringify(op)); } catch (e) {} }
+function wdLoadPending() { try { const s = localStorage.getItem(wdPendingKey()); return s ? JSON.parse(s) : null; } catch (e) { return null; } }
+function wdClearPending() { try { localStorage.removeItem(wdPendingKey()); } catch (e) {} }
+// Server-confirmed reconcile - NEVER cache. true = committed, false = confirmed
+// absent, null = unknown (offline / transport error / payload mismatch). Uses the
+// own-user history query (userId-scoped), so another account's request can never
+// match; a doc whose fields differ from the persisted payload is NOT treated as
+// committed - it stays unknown and locked.
+async function wdReconcileServer(op) {
+  try {
+    const qs = await db.collection('withdrawals').where('userId', '==', user.id).get({ source: 'server' });
+    const d = qs.docs.find(x => x.id === op.id);
+    if (!d) return false;
+    const w = d.data();
+    return (w.method === op.method && w.amount === op.amount && w.account === op.account) ? true : null;
+  } catch (e) { return null; }
+}
+function wdBuildBatch(op) {
+  const wdRef = db.collection('withdrawals').doc(op.id);
+  const batch = db.batch();
+  batch.set(wdRef, {
+    userId: user.id, userName: user.name, method: op.method, amount: op.amount,
+    account: op.account, status: 'pending', createdAt: op.createdAt
+  });
+  batch.update(db.collection('users').doc(user.id), {
+    stars: firebase.firestore.FieldValue.increment(-op.amount),
+    pendingWithdrawalId: op.id
+  });
+  return batch;
+}
+async function reconcilePendingWithdrawal() {
+  if (!db || !user.id) return;
+  const op = wdLoadPending();
+  if (!op) return;
+  const state = await wdReconcileServer(op);
+  if (state === true) { wdClearPending(); loadWithdrawalHistory(); }
+  else if (state === false) wdClearPending(); // confirmed never committed; server balance untouched, UI resyncs from load
+  // null: keep the flag - submissions stay locked until a successful reconcile
+}
+
 async function processWithdraw(method) {
   if (isWithdrawing) return;
+  if (wdLoadPending()) { showToast('A previous withdrawal is still being confirmed - reload to check its status.'); return; }
   let id, amount, payoutStr;
   if (method === 'binance') {
     id = document.getElementById('wdBinanceId').value;
@@ -4539,10 +4666,45 @@ async function processWithdraw(method) {
   const btn = event.target;
   btn.disabled = true;
   btn.innerText = 'Sending...';
+  let stayLocked = false;
   try {
-    const res = await api('/api/game/withdraw', { opId: newOpId('w'), method, amount, account: id, userName: user.name });
-    user.stars = res.stars;
+    user.stars -= amount;
     updateBalances();
+    if (db) {
+      // Stable operation: id + immutable payload, persisted BEFORE any attempt.
+      const op = { id: db.collection('withdrawals').doc().id, method, amount, account: id, createdAt: Date.now() };
+      wdSavePending(op);
+      let committed = false, unknown = false;
+      for (let attempt = 0; attempt < 3 && !committed && !unknown; attempt++) {
+        try {
+          await wdBuildBatch(op).commit();
+          committed = true;
+        } catch (err) {
+          if (err && err.code === 'permission-denied') {
+            if (attempt === 0) { wdClearPending(); throw err; } // definitive rules rejection: nothing committed
+            const st = await wdReconcileServer(op); // later attempt: likely a prior attempt landed (same id => update denied)
+            if (st === true) { committed = true; break; }
+            if (st === null) { unknown = true; break; }
+            wdClearPending(); throw err; // confirmed absent: genuine rejection
+          }
+          // Unknown transport outcome: reconcile with a server read before anything else.
+          const state = await wdReconcileServer(op);
+          if (state === true) committed = true;      // the attempt actually landed
+          else if (state === null) unknown = true;   // cannot confirm: stay pending, no retry, no restore
+          // state === false: confirmed absent - safe to retry the SAME id + payload
+        }
+      }
+      if (unknown) {
+        stayLocked = true;
+        showToast('Connection issue - status unknown. Reload to check before trying again.');
+        return;
+      }
+      if (!committed) { wdClearPending(); throw new Error('not_committed'); } // every attempt confirmed absent
+      wdClearPending();
+    } else withdrawalHistory.unshift({
+      userId: user.id, userName: user.name, method, amount,
+      account: id, status: 'pending', createdAt: Date.now()
+    });
     document.getElementById('successWdStars').innerText = formatNum(amount);
     document.getElementById('successWdPayout').innerText = payoutStr;
     openModal('modalWithdrawSuccess');
@@ -4554,16 +4716,19 @@ async function processWithdraw(method) {
     adjustInputWidth(document.getElementById('wdGramAmount'));
     updateWdUI('binance', document.getElementById('wdBinanceAmount'));
     updateWdUI('gram', document.getElementById('wdGramAmount'));
-    loadWithdrawalHistory();
+    if (db) loadWithdrawalHistory(); else renderWithdrawHistory();
   } catch(e) {
-    if (e.code === 'insufficient') showToast('Insufficient balance');
-    else if (e.code === 'bad_amount') showToast('Invalid amount');
-    else if (e.code === 'bad_account') showToast(method === 'gram' ? 'Invalid TON address' : 'Invalid Binance ID');
-    else showToast('An error occurred during withdrawal');
+    showToast('An error occurred during withdrawal');
+    user.stars += amount;
+    updateBalances();
   } finally {
-    isWithdrawing = false;
-    btn.disabled = false;
-    btn.innerText = 'Submit Request';
+    if (stayLocked) {
+      btn.innerText = 'Reload to check status'; // isWithdrawing stays true: locked until reload reconciles
+    } else {
+      isWithdrawing = false;
+      btn.disabled = false;
+      btn.innerText = 'Submit Request';
+    }
   }
 }
 
@@ -4623,7 +4788,7 @@ async function loadGlobalRanking() {
   } catch(e) { list.innerHTML = '<p style="text-align:center;color:var(--text-secondary);">Failed to load</p>'; }
 }
 function shareReferral() {
-  const url = `https://t.me/share/url?url=https://t.me/starnova_staging_test_bot/starnova?startapp=ref_${user.id}&text=Join Star Nova and win prizes!`;
+  const url = `https://t.me/share/url?url=https://t.me/starnovagamebot/starnova?startapp=ref_${user.id}&text=Join Star Nova and win prizes!`;
   if (tg) tg.openTelegramLink(url); else window.open(url, '_blank');
 }
 function showToast(msg) {
@@ -4636,15 +4801,15 @@ function copyText(text) { navigator.clipboard.writeText(text).then(() => showToa
 function openModal(id) { document.getElementById(id).classList.add('show'); }
 function closeModal(id) { document.getElementById(id).classList.remove('show'); }
 
-/* ============ CRASH (shared rounds, server-authoritative via WebSocket) ============ */
+/* ============ CRASH ============ */
 const crashState = {
-  phase: 'idle', multiplier: 1.00,
+  status: 'idle', multiplier: 1.00, crashPoint: 1.00,
   hasBet: false, activeBet: 0, hasCashedOut: false, cashoutMultiplier: 0,
   autoCashout: false, autoCashoutValue: 2.00,
-  animationId: null, startTime: 0, waitingEndsAt: 0, roundId: null,
-  bettors: [], cashoutInFlight: false
+  countdown: 6, countdownInterval: null, animationId: null,
+  startTime: 0, waitingEndTime: 0, roundId: null
 };
-let crashWs = null, crashWsRetry = 0, crashWsTimer = null;
+let crashHistory = [];
 function isCrashViewActive() { return document.getElementById('view-crash').classList.contains('active'); }
 function crashSetRocketActive(a) { const e = document.getElementById('crash-rocket-tgs'); if (e) { e.classList.toggle('active', a); if (a) TGS.replay(['crash-rocket-tgs']); } }
 function crashSetWaitingActive(a) { const e = document.getElementById('crash-waiting-tgs'); if (e) { e.classList.toggle('active', a); if (a) TGS.replay(['crash-waiting-tgs']); } }
@@ -4658,186 +4823,261 @@ function crashSetMultiplierDisplay(t, s) {
   else if (s === 'crashed') e.classList.add('crashed');
 }
 function crashSetCountdownDisplay(t, v) { const e = document.getElementById('crash-countdown-display'); if (e) { e.textContent = t; e.classList.toggle('active', !!v); } }
-/* ---- shared-round connection ---- */
-function crashWsUrl() { return API_BASE.replace(/^http/, 'ws') + '/api/crash/ws?s=' + encodeURIComponent(__session || ''); }
-function startCrashGame() { crashConnect(); }
-function crashConnect() {
-  if (!__session) { crashWsTimer = setTimeout(crashConnect, 1500); return; }
-  if (crashWs && (crashWs.readyState === 0 || crashWs.readyState === 1)) return;
-  try { crashWs = new WebSocket(crashWsUrl()); } catch (e) { crashScheduleReconnect(); return; }
-  crashWs.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch (e) { return; } crashOnMessage(m); };
-  crashWs.onclose = () => { crashWs = null; crashScheduleReconnect(); };
-  crashWs.onerror = () => { try { crashWs && crashWs.close(); } catch (e) {} };
+async function loadCrashHistory() {
+  if (!db) { renderCrashHistoryStrip(); return; }
+  try {
+    const q = await db.collection('users').doc(user.id).collection('crash_rounds').orderBy('createdAt', 'desc').limit(5).get();
+    crashHistory = [];
+    q.forEach(doc => { const d = doc.data(); if (d.multiplier) crashHistory.push({ multiplier: d.multiplier }); });
+    renderCrashHistoryStrip();
+  } catch(e) { renderCrashHistoryStrip(); }
 }
-function crashDisconnect() {
-  if (crashWsTimer) { clearTimeout(crashWsTimer); crashWsTimer = null; }
-  if (crashState.animationId) { cancelAnimationFrame(crashState.animationId); crashState.animationId = null; }
-  if (crashWs) { try { crashWs.close(); } catch (e) {} crashWs = null; }
+async function saveCrashRound(multiplier, bet, result, roundId = null) {
+  if (!db) return;
+  try {
+    const id = roundId || crashState.roundId || ('r_' + user.id + '_' + Date.now());
+    await db.collection('users').doc(user.id).collection('crash_rounds').doc(id).set({
+      userId: user.id, multiplier: Number(multiplier), bet: Number(bet), result,
+      winAmount: result === 'won' ? Number(bet) * Number(multiplier) : 0,
+      createdAt: Date.now()
+    }, { merge: true });
+  } catch(e) {}
 }
-function crashScheduleReconnect() {
-  if (!isCrashViewActive()) return; // the view reconnects when re-entered
-  if (crashWsTimer) return;
-  const delay = Math.min(1000 * Math.pow(2, crashWsRetry++), 10000);
-  crashWsTimer = setTimeout(async () => {
-    crashWsTimer = null;
-    if (crashWsRetry >= 2) await serverAuth(); // the 12h session may have expired; refresh before retrying
-    crashConnect();
-  }, delay);
+async function saveActiveCrashRound(data) {
+  if (!db) return;
+  try { await db.collection('crash_active').doc(user.id).set({ ...data, userId: user.id, updatedAt: Date.now() }); } catch(e) {}
 }
-function crashOnMessage(m) {
-  crashWsRetry = 0;
-  if (m.type === 'state') crashApplyState(m);
-  else if (m.type === 'round') crashApplyState(m);      // new shared round opened
-  else if (m.type === 'bettors') { crashState.bettors = m.bettors || []; renderCrashBettors(); }
-  else if (m.type === 'flying') crashEnterFlying(m.startTime);
-  else if (m.type === 'crash') crashOnCrash(m.point);
-  else if (m.type === 'cashout_result') crashOnCashoutResult(m);
+async function clearActiveCrashRound() {
+  if (!db) return;
+  try { await db.collection('crash_active').doc(user.id).delete(); } catch(e) {}
 }
-function crashApplyState(m) {
-  const prevRound = crashState.roundId;
-  crashState.roundId = m.roundId;
-  crashState.bettors = m.bettors || [];
-  if (m.ownBet && m.roundId === crashState.roundId) {
-    crashState.hasBet = true;
-    crashState.activeBet = m.ownBet.bet;
-    crashState.hasCashedOut = m.ownBet.status === 'won' || m.ownBet.status === 'cashing';
-    crashState.cashoutMultiplier = m.ownBet.cashoutMultiplier || 0;
-  } else if (m.phase === 'WAITING' || prevRound !== m.roundId) {
-    crashState.hasBet = false; crashState.activeBet = 0; crashState.hasCashedOut = false; crashState.cashoutMultiplier = 0;
+async function getActiveCrashRound() {
+  if (!db) return null;
+  try {
+    const doc = await db.collection('crash_active').doc(user.id).get();
+    if (!doc.exists) return null;
+    const data = doc.data();
+    if (data.status === 'flying') {
+      const age = Date.now() - (data.updatedAt || 0);
+      if (age > 5 * 60 * 1000) {
+        await saveCrashRound(data.crashPoint || 1, data.activeBet, 'lost', 'stale_' + (data.updatedAt || Date.now()));
+        await clearActiveCrashRound();
+      }
+      return null;
+    }
+    if (data.updatedAt && (Date.now() - data.updatedAt > 10 * 60 * 1000)) { await clearActiveCrashRound(); return null; }
+    return data;
+  } catch(e) { return null; }
+}
+function saveActiveRoundState() {
+  if (!crashState.hasBet || crashState.hasCashedOut) return;
+  if (crashState.status === 'waiting') {
+    saveActiveCrashRound({ status: 'waiting', activeBet: crashState.activeBet, hasCashedOut: false });
+  } else if (crashState.status === 'flying') {
+    const elapsed = (Date.now() - crashState.startTime) / 1000;
+    const currentMult = Math.pow(1.08, elapsed);
+    const finalMult = Math.min(currentMult, crashState.crashPoint);
+    saveCrashRound(finalMult, crashState.activeBet, 'lost');
+    clearActiveCrashRound();
+    crashState.hasBet = false; crashState.activeBet = 0;
+    crashState.hasCashedOut = false; crashState.cashoutMultiplier = 0;
   }
-  if (m.phase === 'WAITING') crashEnterWaiting(m.waitingEndsAt);
-  else if (m.phase === 'FLYING') crashEnterFlying(m.startTime);
-  else crashEnterIdle();
-  renderCrashBettors(); // after phase is set, or the card clears itself on a mid-waiting join
 }
-function crashEnterWaiting(waitingEndsAt) {
-  crashState.phase = 'WAITING';
+function renderCrashHistoryStrip() {
+  const strip = document.getElementById('crash-history-strip');
+  if (!strip) return;
+  strip.innerHTML = '';
+  crashHistory.forEach(item => {
+    const el = document.createElement('div');
+    el.className = 'crash-history-pill';
+    el.innerText = 'x' + Number(item.multiplier).toFixed(2);
+    strip.appendChild(el);
+  });
+}
+function crashPushHistory(multiplier) {
+  const strip = document.getElementById('crash-history-strip');
+  if (!strip) return;
+  const active = Array.from(strip.querySelectorAll('.crash-history-pill:not(.removing)'));
+  if (active.length >= 5) {
+    const oldest = active[active.length - 1];
+    oldest.classList.add('removing');
+    setTimeout(() => { if (oldest.parentNode) oldest.remove(); }, 320);
+  }
+  const el = document.createElement('div');
+  el.className = 'crash-history-pill';
+  el.innerText = 'x' + Number(multiplier).toFixed(2);
+  strip.prepend(el);
+  crashHistory.unshift({ multiplier });
+  if (crashHistory.length > 5) crashHistory.pop();
+}
+async function startCrashGame() {
+  if (crashState.status === 'waiting' || crashState.status === 'flying' || crashState.status === 'crashed') return;
+  const resumed = await checkAndResumeCrashRound();
+  if (resumed) return;
+  crashStartWaitingPhase();
+}
+async function checkAndResumeCrashRound() {
+  const active = await getActiveCrashRound();
+  if (!active || !active.activeBet) return false;
+  if (active.status === 'waiting') {
+    crashState.activeBet = active.activeBet;
+    crashState.hasBet = true;
+    crashStartWaitingPhase();
+    const btn = document.getElementById('crash-main-btn');
+    if (btn) { btn.innerText = 'Cancel bet'; btn.className = 'crash-main-btn cancel'; }
+    showToast(`Your previous bet was refunded (${formatNum(active.activeBet)} Stars)`);
+    return true;
+  }
+  return false;
+}
+function crashStartWaitingPhase() {
+  crashState.status = 'waiting';
   crashState.multiplier = 1.00;
-  crashState.waitingEndsAt = waitingEndsAt || (serverNow() + 6000);
-  if (crashState.animationId) { cancelAnimationFrame(crashState.animationId); crashState.animationId = null; }
+  if (!crashState.hasBet) crashState.activeBet = 0;
+  crashState.hasCashedOut = false;
+  crashState.cashoutMultiplier = 0;
+  crashState.countdown = 6;
+  crashState.roundId = null;
+  crashState.waitingEndTime = Date.now() + 6000;
   const area = document.getElementById('crash-game-area');
+  const btn = document.getElementById('crash-main-btn');
   if (area) area.classList.remove('flying');
   crashSetMultiplierDisplay('', 'waiting');
+  crashSetCountdownDisplay(crashState.countdown + 's', true);
+  if (crashState.hasBet) { if (btn) { btn.className = 'crash-main-btn cancel'; btn.innerText = 'Cancel bet'; } }
+  else { if (btn) { btn.className = 'crash-main-btn'; btn.innerText = 'Place bet'; } }
   crashSetRocketActive(false);
   crashSetExplosionActive(false);
   crashSetWaitingActive(true);
-  updateCrashMainBtn();
+  if (crashState.countdownInterval) clearTimeout(crashState.countdownInterval);
   const tick = () => {
-    if (crashState.phase !== 'WAITING') return;
-    const remain = Math.max(0, Math.ceil((crashState.waitingEndsAt - serverNow()) / 1000));
-    if (isCrashViewActive()) crashSetCountdownDisplay(remain + 's', true);
-    setTimeout(tick, 200); // transition is server-driven ('flying' message), never local
+    if (crashState.status !== 'waiting') return;
+    const remain = Math.ceil((crashState.waitingEndTime - Date.now()) / 1000);
+    if (remain <= 0) crashStartFlyingPhase();
+    else {
+      crashState.countdown = remain;
+      if (isCrashViewActive()) crashSetCountdownDisplay(remain + 's', true);
+      crashState.countdownInterval = setTimeout(tick, 200);
+    }
   };
   tick();
 }
-function crashEnterFlying(startTime) {
-  if (crashState.phase === 'FLYING' && crashState.startTime === startTime) return;
-  crashState.phase = 'FLYING';
-  crashState.startTime = startTime || serverNow();
-  renderCrashBettors(); // card is waiting-phase only (user spec); hide it once the round flies
+function crashStartFlyingPhase() {
+  crashState.status = 'flying';
+  crashState.startTime = Date.now();
+  crashState.crashPoint = crashGenerateCrashPoint();
+  crashState.roundId = 'r_' + user.id + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
   const area = document.getElementById('crash-game-area');
+  const btn = document.getElementById('crash-main-btn');
   if (area) area.classList.add('flying');
   crashSetCountdownDisplay('', false);
-  crashSetMultiplierDisplay('1.00x', crashState.hasCashedOut ? 'cashed' : '');
+  crashSetMultiplierDisplay('1.00x', '');
   crashSetWaitingActive(false);
   crashSetExplosionActive(false);
   crashSetRocketActive(true);
-  updateCrashMainBtn();
-  const loop = () => {
-    if (crashState.phase !== 'FLYING') return;
-    const elapsed = (serverNow() - crashState.startTime) / 1000;
-    crashState.multiplier = Math.pow(1.08, elapsed); // display only; settlement is receipt-time on the server
+  if (crashState.hasBet && !crashState.hasCashedOut) {
+    saveActiveCrashRound({
+      status: 'flying', startTime: crashState.startTime,
+      crashPoint: crashState.crashPoint, activeBet: crashState.activeBet, hasCashedOut: false
+    });
+  }
+  if (crashState.hasBet) {
+    if (btn) {
+      btn.innerText = `CASH OUT ${(crashState.activeBet * crashState.multiplier).toFixed(2)}`;
+      btn.className = 'crash-main-btn cashout';
+    }
+  } else {
+    if (btn) { btn.innerText = 'Waiting...'; btn.className = 'crash-main-btn disabled'; }
+  }
+  function loop() {
+    if (crashState.status !== 'flying') return;
+    const elapsed = (Date.now() - crashState.startTime) / 1000;
+    crashState.multiplier = Math.pow(1.08, elapsed);
     if (isCrashViewActive()) {
       crashSetMultiplierDisplay(crashState.multiplier.toFixed(2) + 'x', crashState.hasCashedOut ? 'cashed' : '');
-      updateCrashMainBtn();
+      if (crashState.hasBet && !crashState.hasCashedOut && btn) {
+        btn.innerText = `CASH OUT ${(crashState.activeBet * crashState.multiplier).toFixed(2)}`;
+      }
     }
     if (crashState.hasBet && !crashState.hasCashedOut && crashState.autoCashout && crashState.multiplier >= crashState.autoCashoutValue) {
       crashDoCashOut();
     }
+    if (crashState.multiplier >= crashState.crashPoint) {
+      crashState.multiplier = crashState.crashPoint;
+      crashHandleCrash();
+      return;
+    }
     crashState.animationId = requestAnimationFrame(loop);
-  };
-  if (crashState.animationId) cancelAnimationFrame(crashState.animationId);
+  }
   crashState.animationId = requestAnimationFrame(loop);
 }
-function crashEnterIdle() {
-  crashState.phase = 'idle';
-  crashSetRocketActive(false);
-  crashSetExplosionActive(false);
-  crashSetWaitingActive(true);
-  updateCrashMainBtn();
+function crashGenerateCrashPoint() {
+  const r = Math.random();
+  if (r < 0.70) {
+    const sub = Math.random();
+    if (sub < 0.80) return 1.05 + Math.random() * 0.95;
+    else return 2.00 + Math.random() * 3.00;
+  } else return 5.00 + Math.random() * 45.00;
 }
-function crashOnCrash(point) {
-  crashState.phase = 'CRASHED';
-  if (crashState.animationId) { cancelAnimationFrame(crashState.animationId); crashState.animationId = null; }
+function crashHandleCrash() {
+  crashState.status = 'crashed';
+  if (crashState.animationId) cancelAnimationFrame(crashState.animationId);
+  const btn = document.getElementById('crash-main-btn');
   const area = document.getElementById('crash-game-area');
+  const final = crashState.multiplier;
   if (area) area.classList.remove('flying');
-  crashSetMultiplierDisplay(Number(point).toFixed(2) + 'x', 'crashed');
-  crashSetCountdownDisplay('', false);
+  if (isCrashViewActive()) {
+    crashSetMultiplierDisplay(final.toFixed(2) + 'x', 'crashed');
+    crashSetCountdownDisplay('', false);
+  }
+  crashPushHistory(final);
+  if (crashState.hasBet && !crashState.hasCashedOut) {
+    saveCrashRound(final, crashState.activeBet, 'lost');
+    clearActiveCrashRound();
+    crashState.hasBet = false;
+    crashState.activeBet = 0;
+    if (btn) { btn.innerText = 'Crashed'; btn.className = 'crash-main-btn disabled'; }
+  } else if (crashState.hasCashedOut) {
+    if (btn) { btn.innerText = 'You won!'; btn.className = 'crash-main-btn disabled'; }
+  } else {
+    if (btn) { btn.innerText = 'Crashed'; btn.className = 'crash-main-btn disabled'; }
+  }
   crashSetRocketActive(false);
   crashSetWaitingActive(false);
   crashSetExplosionActive(true);
-  if (crashState.hasBet) {
-    setTimeout(() => fetchUserData(), 2500); // converge balance with the async settle
-  }
-  updateCrashMainBtn();
-  setTimeout(() => crashSetExplosionActive(false), 2500);
-}
-function updateCrashMainBtn() {
-  const btn = document.getElementById('crash-main-btn');
-  if (!btn) return;
-  if (crashState.phase === 'WAITING') {
-    if (crashState.hasBet) { btn.innerText = 'Cancel bet'; btn.className = 'crash-main-btn cancel'; }
-    else { btn.innerText = 'Place bet'; btn.className = 'crash-main-btn'; }
-  } else if (crashState.phase === 'FLYING') {
-    if (crashState.hasBet && !crashState.hasCashedOut) {
-      btn.innerText = `CASH OUT ${(crashState.activeBet * crashState.multiplier).toFixed(2)}`;
-      btn.className = 'crash-main-btn cashout';
-    } else if (crashState.hasCashedOut) {
-      btn.innerText = `WON ${(crashState.activeBet * crashState.cashoutMultiplier).toFixed(2)}`;
-      btn.className = 'crash-main-btn disabled';
-    } else { btn.innerText = 'Waiting...'; btn.className = 'crash-main-btn disabled'; }
-  } else if (crashState.phase === 'CRASHED') {
-    btn.innerText = crashState.hasCashedOut ? 'You won!' : 'Crashed';
-    btn.className = 'crash-main-btn disabled';
-  } else { btn.innerText = 'Connecting...'; btn.className = 'crash-main-btn disabled'; }
+  setTimeout(() => { crashSetExplosionActive(false); crashStartWaitingPhase(); }, 2500);
 }
 function crashDoCashOut() {
-  if (!crashState.hasBet || crashState.hasCashedOut || crashState.cashoutInFlight) return;
-  if (!crashWs || crashWs.readyState !== 1) { showToast('Connection lost, reconnecting...'); return; }
-  crashState.cashoutInFlight = true;
-  crashWs.send(JSON.stringify({ type: 'cashout' }));
-}
-function crashOnCashoutResult(m) {
-  crashState.cashoutInFlight = false;
-  if (m.ok) {
-    crashState.hasCashedOut = true;
-    crashState.cashoutMultiplier = m.multiplier;
-    const win = crashState.activeBet * m.multiplier;
-    crashState.multiplier = m.multiplier;
-    crashSetMultiplierDisplay(m.multiplier.toFixed(2) + 'x', 'cashed');
-    user.stars += win; // optimistic display; the durable settle lands async, refresh converges
-    updateBalances();
-    addStarsWon(Math.max(0, win - crashState.activeBet));
-    setTimeout(() => fetchUserData(), 3000);
-    const area = document.getElementById('crash-game-area');
-    if (area && isCrashViewActive()) {
-      area.classList.add('cashout-anim');
-      setTimeout(() => area.classList.remove('cashout-anim'), 300);
-    }
-    updateCrashMainBtn();
-  } else if (m.error === 'too_late') {
-    // receipt arrived after the crash point: the 'crash' message settles display; stake was debited at bet time
+  if (!crashState.hasBet || crashState.hasCashedOut) return;
+  crashState.hasCashedOut = true;
+  crashState.cashoutMultiplier = crashState.multiplier;
+  const win = crashState.activeBet * crashState.multiplier;
+  if (isCrashViewActive()) crashSetMultiplierDisplay(crashState.multiplier.toFixed(2) + 'x', '');
+  user.stars += win;
+  syncUserData({ stars: firebase.firestore.FieldValue.increment(win) });
+  addStarsWon(Math.max(0, win - crashState.activeBet));
+  updateBalances();
+  saveCrashRound(crashState.multiplier, crashState.activeBet, 'won');
+  clearActiveCrashRound();
+  crashState.hasBet = false;
+  crashState.activeBet = 0;
+  const area = document.getElementById('crash-game-area');
+  if (area && isCrashViewActive()) {
+    area.classList.add('cashout-anim');
+    setTimeout(() => area.classList.remove('cashout-anim'), 300);
   }
+  const btn = document.getElementById('crash-main-btn');
+  if (btn) { btn.innerText = `WON ${win.toFixed(2)}`; btn.className = 'crash-main-btn disabled'; }
 }
 function crashHandleMainBtn() {
-  if (crashState.phase === 'WAITING') {
+  if (crashState.status === 'waiting') {
     if (!crashState.hasBet) crashPlaceBet();
     else crashCancelBet();
-  } else if (crashState.phase === 'FLYING') {
+  } else if (crashState.status === 'flying') {
     if (crashState.hasBet && !crashState.hasCashedOut) crashDoCashOut();
   }
 }
-async function crashPlaceBet() {
+function crashPlaceBet() {
   crashValidateBet();
   if (crashState.autoCashout) {
     const inp = document.getElementById('crash-auto-cashout-val');
@@ -4846,45 +5086,28 @@ async function crashPlaceBet() {
   }
   const bet = parseInt(document.getElementById('crash-bet-input').value) || 1;
   if (user.stars < bet) { showToast('Insufficient balance!'); return; }
-  if (crashState.phase !== 'WAITING') return;
+  user.stars -= bet;
+  syncUserData({ stars: firebase.firestore.FieldValue.increment(-bet) });
+  updateBalances();
+  bumpGamesPlayed();
+  crashState.activeBet = bet;
+  crashState.hasBet = true;
+  crashState.hasCashedOut = false;
+  saveActiveCrashRound({ status: 'waiting', activeBet: bet, hasCashedOut: false });
   const btn = document.getElementById('crash-main-btn');
-  if (btn) btn.disabled = true;
-  try {
-    const res = await api('/api/crash/bet', { opId: newOpId('b'), bet });
-    crashState.hasBet = true;
-    crashState.activeBet = bet;
-    crashState.hasCashedOut = false;
-    if (res.roundId) crashState.roundId = res.roundId;
-    if (typeof res.stars === 'number') user.stars = res.stars; else user.stars -= bet;
-    updateBalances();
-    bumpGamesPlayed();
-  } catch (e) {
-    if (e.code === 'round_closed') showToast('Round closed, wait for the next one');
-    else if (e.code === 'insufficient') showToast('Insufficient balance!');
-    else if (e.code === 'retry') showToast('Network issue, please retry');
-    else showToast('An error occurred');
-  } finally {
-    if (btn) btn.disabled = false;
-    updateCrashMainBtn();
-  }
+  if (btn) { btn.innerText = 'Cancel bet'; btn.className = 'crash-main-btn cancel'; }
 }
-async function crashCancelBet() {
-  if (!crashState.hasBet || crashState.phase !== 'WAITING') return;
+function crashCancelBet() {
+  if (!crashState.hasBet) return;
+  if (crashState.status !== 'waiting') return;
+  user.stars += crashState.activeBet;
+  syncUserData({ stars: firebase.firestore.FieldValue.increment(crashState.activeBet) });
+  updateBalances();
+  crashState.activeBet = 0;
+  crashState.hasBet = false;
+  clearActiveCrashRound();
   const btn = document.getElementById('crash-main-btn');
-  if (btn) btn.disabled = true;
-  try {
-    const res = await api('/api/crash/cancel', { opId: newOpId('x') });
-    crashState.hasBet = false;
-    crashState.activeBet = 0;
-    if (typeof res.stars === 'number') user.stars = res.stars;
-    updateBalances();
-  } catch (e) {
-    if (e.code === 'round_closed') showToast('Round already started');
-    else showToast('An error occurred');
-  } finally {
-    if (btn) btn.disabled = false;
-    updateCrashMainBtn();
-  }
+  if (btn) { btn.innerText = 'Place bet'; btn.className = 'crash-main-btn'; }
 }
 function crashValidateBet() {
   const input = document.getElementById('crash-bet-input');
@@ -4906,19 +5129,6 @@ function crashUpdateAutoCashout(input) {
   if (val > 100) val = 100;
   input.value = val.toFixed(2);
   crashState.autoCashoutValue = val;
-}
-function renderCrashBettors() {
-  const el = document.getElementById('crash-bettors');
-  if (!el) return;
-  const list = (crashState.bettors || []).slice(0, 5); // user spec: max 5 shown
-  if (!list.length || crashState.phase !== 'WAITING') { el.innerHTML = ''; el.classList.remove('has-bettors'); return; }
-  el.innerHTML = '<div class="crash-bettors-title">Bets this round</div>' + list.map(b => {
-    const avatar = b.photo
-      ? `<img src="${escapeHtml(b.photo)}" alt="" onerror="this.outerHTML='<span class=\\'b-avatar-fallback\\'><i class=\\'fas fa-user\\'></i></span>'">`
-      : '<span class="b-avatar-fallback"><i class="fas fa-user"></i></span>';
-    return `<div class="crash-bettor">${avatar}<span class="b-name">${escapeHtml(b.name || 'Player')}</span><span class="b-bet">${formatNum(b.bet)}</span></div>`;
-  }).join('');
-  el.classList.add('has-bettors');
 }
 // ---- theme (light / dark) ----
 // English-only guard for server-provided text
