@@ -687,29 +687,28 @@ const FIREBASE_CONFIG = {
 };
 
 const API_BASE = 'https://starnova-api-staging.starlimitedcom.workers.dev';
-let __session = null;
-function newOpId(tag) { return Date.now() + '_' + Math.random().toString(36).slice(2, 10) + (tag || ''); }
-async function api(path, body) {
-  const resp = await fetch(API_BASE + path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(__session ? { Authorization: 'Bearer ' + __session } : {}) },
-    body: JSON.stringify(body || {})
-  });
-  const data = await resp.json().catch(() => ({ ok: false, error: 'bad_response' }));
-  if (!resp.ok || !data.ok) { const e = new Error(data.error || ('http_' + resp.status)); e.code = data.error; e.body = data; throw e; }
-  return data;
-}
+
+// Verified Telegram login: waits for Telegram initData, verifies it with the
+// backend, then signs the player into Firebase with their own Telegram id
+// before the account loads. On any failure the app continues as before.
 async function serverAuth() {
-  if (!tg || !tg.initData) return;
-  const resp = await fetch(API_BASE + '/api/auth/telegram', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ initData: tg.initData })
-  });
-  const data = await resp.json().catch(() => null);
-  if (data && data.ok) {
-    __session = data.session;
-    try { if (firebase.auth) await firebase.auth().signInWithCustomToken(data.customToken); } catch (e) { console.warn('custom token sign-in failed:', e); }
-  }
+  if (!tg) return;
+  for (let i = 0; i < 32 && !tg.initData; i++) await new Promise(r => setTimeout(r, 250));
+  if (!tg.initData) { console.warn('[auth] Telegram initData unavailable; continuing without verified login'); return; }
+  const u = tg.initDataUnsafe && tg.initDataUnsafe.user;
+  if (u) userId = String(u.id);
+  try {
+    const resp = await fetch(API_BASE + '/api/auth/telegram', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData: tg.initData })
+    });
+    const data = await resp.json().catch(() => null);
+    if (data && data.ok && data.customToken && firebase.auth) {
+      await firebase.auth().signInWithCustomToken(data.customToken);
+    } else {
+      console.warn('[auth] verified login unavailable; continuing without it');
+    }
+  } catch (e) { console.warn('[auth] login error; continuing without verified login'); }
 }
 const STAR_ICON = 'https://up6.cc/2026/10/17932600818491.png';
 const TICKET_ICON = 'https://img.icons8.com/liquid-glass-color/999/starred-ticket.png';
@@ -867,15 +866,12 @@ async function loadUserData() {
   const ref = db.collection('users').doc(userId);
   const doc = await ref.get();
   if (!doc.exists) {
-    // The auth endpoint creates the doc server-side; this is a pre-lockdown fallback only.
-    try {
-      await ref.set({
-        telegramId: userId, name: 'لاعب',
-        stars: 0, tickets: 0, referralCount: 0, dailyStreak: 0,
-        ownedItems: [], seasonSubscription: {},
-        createdAt: Date.now()
-      }, { merge: true });
-    } catch (e) { console.warn('client-side doc create denied (expected after rules lockdown):', e && e.code); }
+    await ref.set({
+      telegramId: userId, name: 'لاعب',
+      stars: 0, tickets: 0, referralCount: 0, dailyStreak: 0,
+      ownedItems: [], seasonSubscription: {},
+      createdAt: Date.now()
+    }, { merge: true });
     userData = { stars: 0, tickets: 0, referralCount: 0, dailyStreak: 0, ownedItems: [], seasonSubscription: {} };
   } else {
     userData = doc.data();
@@ -903,7 +899,7 @@ function getMissionProgress(mission) {
     case 'invite': return userData.referralCount || 0;
     case 'crash': return crashCount || 0;
     case 'streak': return userData.dailyStreak || 0;
-    case 'tickets': return (userData.redEnergy !== undefined ? userData.redEnergy : userData.tickets) || 0;
+    case 'tickets': return userData.tickets || 0;
     default: return 0;
   }
 }
@@ -951,7 +947,7 @@ function renderUI() {
   document.getElementById('loading').style.display = 'none';
   document.getElementById('mainContent').style.display = 'block';
   document.getElementById('topStars').textContent = formatNum(userData.stars || 0);
-  document.getElementById('topTickets').textContent = formatNum((userData.redEnergy !== undefined ? userData.redEnergy : userData.tickets) || 0);
+  document.getElementById('topTickets').textContent = formatNum(userData.tickets || 0);
   document.getElementById('subPrice').textContent = formatNum(SEASON_CONFIG.price);
   document.getElementById('sellPriceDisplay').textContent = formatNum(CLOCK_ITEM.sellPrice);
 
@@ -1042,8 +1038,7 @@ async function handleSubscribe() {
       body: JSON.stringify({
         userId,
         stars: SEASON_CONFIG.price,
-        purpose: SEASON_CONFIG.id,
-        v: 3
+        purpose: SEASON_CONFIG.id
       })
     });
     const data = await resp.json();
@@ -1077,15 +1072,29 @@ async function handleSubscribe() {
   }
 }
 
-// The payment webhook activates the subscription server-side (purpose+v3 invoice).
-// The client only waits for the activation to become visible - no balance writes here.
 async function grantSubscriptionAfterPayment() {
-  for (let attempt = 0; attempt < 10; attempt++) {
-    await new Promise(r => setTimeout(r, 900));
+  const userRef = db.collection('users').doc(userId);
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const doc = await db.collection('users').doc(userId).get();
-      if (doc.exists && doc.data().seasonSubscription?.[SEASON_CONFIG.id]?.subscribed) return true;
-    } catch(e) {}
+      await db.runTransaction(async (tx) => {
+        const doc = await tx.get(userRef);
+        const data = doc.data() || {};
+        const sub = data.seasonSubscription || {};
+        const updates = {};
+        if (!sub[SEASON_CONFIG.id]?.subscribed) {
+          sub[SEASON_CONFIG.id] = { subscribed: true, subscribedAt: Date.now(), claimed: false };
+          updates.seasonSubscription = sub;
+        }
+        // Neutralize credited stars from invoice
+        const currentStars = data.stars || 0;
+        updates.stars = Math.max(0, currentStars - SEASON_CONFIG.price);
+        tx.update(userRef, updates);
+      });
+      return true;
+    } catch(e) {
+      console.warn('Grant attempt ' + attempt + ' failed:', e);
+      if (attempt < 2) await new Promise(r => setTimeout(r, 1200));
+    }
   }
   return false;
 }
@@ -1104,19 +1113,37 @@ async function handleClaim() {
   btn.querySelector('span').textContent = 'جاري الاستلام...';
 
   try {
-    await api('/api/game/season-claim', { opId: newOpId('sc') });
+    const userRef = db.collection('users').doc(userId);
+    const newItem = {
+      id: CLOCK_ITEM.id,
+      name: CLOCK_ITEM.name,
+      rarity: CLOCK_ITEM.rarity,
+      sellPrice: CLOCK_ITEM.sellPrice,
+      season: CLOCK_ITEM.season,
+      acquiredAt: Date.now()
+    };
+    await db.runTransaction(async (tx) => {
+      const doc = await tx.get(userRef);
+      const data = doc.data() || {};
+      const sub = data.seasonSubscription || {};
+      const s = sub[SEASON_CONFIG.id] || {};
+      if (s.claimed) throw new Error('already_claimed');
+      const owned = Array.isArray(data.ownedItems) ? data.ownedItems.slice() : [];
+      if (owned.some(i => i.id === CLOCK_ITEM.id)) throw new Error('already_owned');
+      owned.push(newItem);
+      s.claimed = true;
+      s.claimedAt = Date.now();
+      sub[SEASON_CONFIG.id] = s;
+      tx.update(userRef, { ownedItems: owned, seasonSubscription: sub });
+    });
     try { await loadUserData(); } catch(e) {}
     document.getElementById('successModal').classList.add('show');
     renderUI();
   } catch (e) {
-    if (e.code === 'already_claimed' || e.code === 'already_owned') {
+    if (e.message === 'already_claimed' || e.message === 'already_owned') {
       showToast('لقد استلمت الساعة بالفعل', 'error');
       try { await loadUserData(); } catch(err) {}
       renderUI();
-    } else if (e.code === 'missions') {
-      showToast('لم تكمل جميع المهام بعد', 'error');
-      btn.disabled = false;
-      btn.querySelector('span').textContent = 'استلم ساعة الفضاء';
     } else {
       showToast('حدث خطأ، حاول لاحقاً', 'error');
       btn.disabled = false;
