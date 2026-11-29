@@ -10,6 +10,7 @@
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pako/2.1.0/pako.min.js"></script>
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/lottie-web/5.12.2/lottie.min.js"></script>
@@ -583,10 +584,35 @@ function initTelegram() {
 }
 
 /* ============ FIREBASE ============ */
+const API_BASE = 'https://starnova-api.starlimitedcom.workers.dev';
+
+// Verified Telegram login: waits for Telegram initData, verifies it with the
+// backend, then signs the player into Firebase with their own Telegram id
+// before the account loads. On any failure the app continues as before.
+async function serverAuth() {
+  if (!tg) return;
+  for (let i = 0; i < 32 && !tg.initData; i++) await new Promise(r => setTimeout(r, 250));
+  if (!tg.initData) { console.warn('[auth] Telegram initData unavailable; continuing without verified login'); return; }
+  const u = tg.initDataUnsafe && tg.initDataUnsafe.user;
+  if (u) userId = String(u.id);
+  try {
+    const resp = await fetch(API_BASE + '/api/auth/telegram', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData: tg.initData })
+    });
+    const data = await resp.json().catch(() => null);
+    if (data && data.ok && data.customToken && firebase.auth) {
+      await firebase.auth().signInWithCustomToken(data.customToken);
+    } else {
+      console.warn('[auth] verified login unavailable; continuing without it');
+    }
+  } catch (e) { console.warn('[auth] login error; continuing without verified login'); }
+}
 async function initFirebase() {
   if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
   db = firebase.firestore();
   try { await db.enablePersistence({ synchronizeTabs: true }); } catch(e) {}
+  await serverAuth();
 }
 
 async function loadUserData() {
