@@ -1783,7 +1783,7 @@ input:checked + .slider { background: rgba(45,212,168,0.55);  }
 .nav-item { font-size: 11px; gap: 3px; }
 .nav-item i { font-size: 19px; }
 
-/* ---- Referral: 0.5 star per-invite reward card ---- */
+/* ---- Referral: 0.1 star per-invite reward card ---- */
 .ref-reward-card {
   display: flex; align-items: center; gap: 14px;
   background: rgba(255,255,255,0.055);
@@ -2455,12 +2455,12 @@ input:checked + .slider { background: rgba(45,212,168,0.55);  }
         <div class="ref-gem" id="ref-gem-tgs"></div>
         <div class="referral-header">
           <h2>Invite Your Friends</h2>
-          <p>Referral program: 0.5 star for every friend who joins through your link</p>
+          <p>Referral program: 0.1 star for every friend who joins through your link</p>
         </div>
         <div class="ref-reward-card">
           <div class="ref-reward-icon"><img src="PerfectTitanium-071-by-StickerEmojiRobot.png" alt="Star"></div>
           <div class="ref-reward-text">
-            <h3>0.5 star per invite</h3>
+            <h3>0.1 star per invite</h3>
             <p>Added to your balance automatically for every successful invite</p>
           </div>
         </div>
@@ -2608,7 +2608,7 @@ input:checked + .slider { background: rgba(45,212,168,0.55);  }
           </div>
           <div class="profile-nav-card-text">
             <h4>Invite Friends</h4>
-            <p>0.5 star per invite</p>
+            <p>0.1 star per invite</p>
           </div>
           <i class="fas fa-chevron-right profile-nav-card-arrow"></i>
         </div>
@@ -3573,8 +3573,8 @@ async function awardReferral(referrerId, source = 'url') {
     }, { merge: true });
     transaction.update(referrerRef, {
       referralCount: firebase.firestore.FieldValue.increment(1),
-      stars: firebase.firestore.FieldValue.increment(0.5),
-      referralEarnings: firebase.firestore.FieldValue.increment(0.5)
+      stars: firebase.firestore.FieldValue.increment(0.1),
+      referralEarnings: firebase.firestore.FieldValue.increment(0.1)
     });
   }).catch((err) => {
     // Whole transaction is atomic: a rejected write (e.g. Firestore rules) fails the
@@ -3583,7 +3583,7 @@ async function awardReferral(referrerId, source = 'url') {
     txError = err;
   });
   if (txError) return { ok: false, error: 'tx_failed' };
-  // 0.5-star referrer reward: credited in the SAME transaction as referralCount.
+  // 0.1-star referrer reward: credited in the SAME transaction as referralCount.
   // Atomic + idempotent: the referredBy guard above enforces one reward per invitee.
   // NOTE: Firestore security rules were not supplied/verified - activation is per the
   // owner's explicit direction after the client-side credit risks were disclosed.
