@@ -3201,27 +3201,34 @@ const API_BASE = 'https://starnova-api.starlimitedcom.workers.dev';
 // backend, then signs the player into Firebase with their own Telegram id
 // before the account loads. On any failure the app continues as before.
 async function serverAuth() {
-  if (!tg) return;
+  const authed = () => { try { const u = firebase.auth().currentUser; return !!(u && u.uid === user.id); } catch (e) { return false; } };
+  if (!tg) return false;
   for (let i = 0; i < 32 && !tg.initData; i++) await new Promise(r => setTimeout(r, 250));
-  if (!tg.initData) { console.warn('[auth] Telegram initData unavailable; continuing without verified login'); return; }
+  if (!tg.initData) { console.warn('[auth] Telegram initData unavailable'); return false; }
   if (tg.initDataUnsafe && tg.initDataUnsafe.user) {
     user.id = String(tg.initDataUnsafe.user.id);
     user.name = tg.initDataUnsafe.user.first_name || 'Player';
     user.photo = tg.initDataUnsafe.user.photo_url || '';
     user.username = tg.initDataUnsafe.user.username || '';
   }
-  try {
-    const resp = await fetch(API_BASE + '/api/auth/telegram', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ initData: tg.initData })
-    });
-    const data = await resp.json().catch(() => null);
-    if (data && data.ok && data.customToken && firebase.auth) {
-      await firebase.auth().signInWithCustomToken(data.customToken);
-    } else {
-      console.warn('[auth] verified login unavailable; continuing without it');
-    }
-  } catch (e) { console.warn('[auth] login error; continuing without verified login'); }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await new Promise(r => setTimeout(r, 1000 * attempt));
+    try {
+      const resp = await fetch(API_BASE + '/api/auth/telegram', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initData: tg.initData })
+      });
+      const data = await resp.json().catch(() => null);
+      if (data && data.ok && data.customToken && firebase.auth) {
+        await firebase.auth().signInWithCustomToken(data.customToken);
+        if (authed()) return true;
+      } else {
+        console.warn('[auth] verified login unavailable (attempt ' + (attempt + 1) + ')');
+      }
+    } catch (e) { console.warn('[auth] login error (attempt ' + (attempt + 1) + ')'); }
+  }
+  // Last resort: an already signed-in session for this same player.
+  return authed();
 }
 
 const WINNING_TABLE = [
@@ -3539,9 +3546,11 @@ async function retryLoad() {
       if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
       db = firebase.firestore();
       db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
-      await serverAuth();
     } catch (e) { return; }
   }
+  let signedIn = false;
+  try { const cu = firebase.auth().currentUser; signedIn = !!(cu && cu.uid === user.id); } catch (e) {}
+  if (!signedIn && !(await serverAuth())) { openModal('modalLoadError'); return; }
   await fetchUserData();
   Promise.all([
     loadTasks(), loadWithdrawalHistory(), calibrateServerTime(), loadCrashHistory(), loadDepositHistory()
@@ -3653,7 +3662,7 @@ async function initFirebase() {
     if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
     db = firebase.firestore();
     db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
-    await serverAuth();
+    if (!(await serverAuth())) { openModal('modalLoadError'); return; }
   } catch (e) { return; }
   await fetchUserData();
   Promise.all([
