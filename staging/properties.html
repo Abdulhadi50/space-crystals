@@ -585,29 +585,28 @@ function initTelegram() {
 
 /* ============ FIREBASE ============ */
 const API_BASE = 'https://starnova-api-staging.starlimitedcom.workers.dev';
-let __session = null;
-function newOpId(tag) { return Date.now() + '_' + Math.random().toString(36).slice(2, 10) + (tag || ''); }
-async function api(path, body) {
-  const resp = await fetch(API_BASE + path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(__session ? { Authorization: 'Bearer ' + __session } : {}) },
-    body: JSON.stringify(body || {})
-  });
-  const data = await resp.json().catch(() => ({ ok: false, error: 'bad_response' }));
-  if (!resp.ok || !data.ok) { const e = new Error(data.error || ('http_' + resp.status)); e.code = data.error; e.body = data; throw e; }
-  return data;
-}
+
+// Verified Telegram login: waits for Telegram initData, verifies it with the
+// backend, then signs the player into Firebase with their own Telegram id
+// before the account loads. On any failure the app continues as before.
 async function serverAuth() {
-  if (!tg || !tg.initData) return;
-  const resp = await fetch(API_BASE + '/api/auth/telegram', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ initData: tg.initData })
-  });
-  const data = await resp.json().catch(() => null);
-  if (data && data.ok) {
-    __session = data.session;
-    try { if (firebase.auth) await firebase.auth().signInWithCustomToken(data.customToken); } catch (e) { console.warn('custom token sign-in failed:', e); }
-  }
+  if (!tg) return;
+  for (let i = 0; i < 32 && !tg.initData; i++) await new Promise(r => setTimeout(r, 250));
+  if (!tg.initData) { console.warn('[auth] Telegram initData unavailable; continuing without verified login'); return; }
+  const u = tg.initDataUnsafe && tg.initDataUnsafe.user;
+  if (u) userId = String(u.id);
+  try {
+    const resp = await fetch(API_BASE + '/api/auth/telegram', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData: tg.initData })
+    });
+    const data = await resp.json().catch(() => null);
+    if (data && data.ok && data.customToken && firebase.auth) {
+      await firebase.auth().signInWithCustomToken(data.customToken);
+    } else {
+      console.warn('[auth] verified login unavailable; continuing without it');
+    }
+  } catch (e) { console.warn('[auth] login error; continuing without verified login'); }
 }
 async function initFirebase() {
   if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
@@ -621,15 +620,12 @@ async function loadUserData() {
   const ref = db.collection('users').doc(userId);
   const doc = await ref.get();
   if (!doc.exists) {
-    // The auth endpoint creates the doc server-side; this is a pre-lockdown fallback only.
-    try {
-      await ref.set({
-        telegramId: userId, name: 'لاعب',
-        stars: 0, tickets: 0,
-        ownedItems: [],
-        createdAt: Date.now()
-      }, { merge: true });
-    } catch (e) { console.warn('client-side doc create denied (expected after rules lockdown):', e && e.code); }
+    await ref.set({
+      telegramId: userId, name: 'لاعب',
+      stars: 0, tickets: 0,
+      ownedItems: [],
+      createdAt: Date.now()
+    }, { merge: true });
     userData = { stars: 0, tickets: 0, ownedItems: [] };
   } else {
     userData = doc.data();
@@ -642,7 +638,7 @@ function renderUI() {
   document.getElementById('loading').style.display = 'none';
   document.getElementById('mainContent').style.display = 'block';
   document.getElementById('topStars').textContent = formatNum(userData.stars || 0);
-  document.getElementById('topTickets').textContent = formatNum((userData.redEnergy !== undefined ? userData.redEnergy : userData.tickets) || 0);
+  document.getElementById('topTickets').textContent = formatNum(userData.tickets || 0);
   document.getElementById('totalItems').textContent = items.length;
   const totalValue = items.reduce((sum, i) => sum + (i.sellPrice || 0), 0);
   const totalEl = document.getElementById('totalValue');
@@ -733,13 +729,25 @@ async function confirmSell() {
   btn.textContent = 'جاري البيع...';
 
   try {
-    await api('/api/game/property-sell', { opId: newOpId('p'), itemId: item.id });
+    const userRef = db.collection('users').doc(userId);
+    await db.runTransaction(async (tx) => {
+      const doc = await tx.get(userRef);
+      const data = doc.data() || {};
+      const owned = Array.isArray(data.ownedItems) ? data.ownedItems.slice() : [];
+      const idx = owned.findIndex(i => i.id === item.id);
+      if (idx === -1) throw new Error('not_owned');
+      owned.splice(idx, 1);
+      tx.update(userRef, {
+        ownedItems: owned,
+        stars: (data.stars || 0) + net
+      });
+    });
     try { await loadUserData(); } catch(e) {}
     closeSellModal();
     renderUI();
     showToast(`تم بيع ${item.name} مقابل ${formatNum(net)} نجمة`, 'success');
   } catch (e) {
-    if (e.code === 'not_owned') {
+    if (e.message === 'not_owned') {
       showToast('لا تملك هذا العنصر', 'error');
       try { await loadUserData(); } catch(err) {}
       renderUI();
